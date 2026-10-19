@@ -9,6 +9,7 @@ from scene.progressive_growth import (
 import os
 from utils.system_utils import searchForMaxIteration
 from utils.general_utils import get_expon_lr_func
+from utils.a3_parameterization import positive_scale_from_reference
 
 
 class GrowthManager:
@@ -542,6 +543,16 @@ class MixGSModel:
         if missing_inherited_args:
             raise ValueError(f"A2 growth_args is missing: {sorted(missing_inherited_args)}")
 
+        self.scale_min_ratio = float(growth_args.get("gs1_scale_min_ratio", 0.05))
+        self.scale_initial_ratio = float(growth_args.get("gs1_scale_initial_ratio", 0.5))
+        self.scale_max_ratio = float(growth_args.get("gs1_scale_max_ratio", 2.0))
+        if not 0.0 < self.scale_min_ratio < self.scale_initial_ratio < self.scale_max_ratio:
+            raise ValueError(
+                "A3 requires 0 < gs1_scale_min_ratio < "
+                "gs1_scale_initial_ratio < gs1_scale_max_ratio"
+            )
+        self.scale_reference = None
+
         self.decoder_lr_scale = 50.0
         self.encoder_lr_scale = 100.0
         self.growth_manager = GrowthManager(
@@ -553,6 +564,27 @@ class MixGSModel:
     def initialize_growth(self, num_gaussians, device):
         self.growth_manager.reset(num_gaussians, device)
 
+    def initialize_scale_reference(self, scale):
+        """Capture the immutable pre-joint-training coarse scale used by A3."""
+        if scale.ndim != 2 or scale.shape[1] != 3:
+            raise ValueError("Scale reference must have shape [N, 3]")
+        if not bool(torch.isfinite(scale).all()) or not bool(torch.all(scale > 0)):
+            raise ValueError("Scale reference must contain finite positive values")
+        self.scale_reference = scale.detach().clone()
+
+    def visible_scale_reference(self, visible_global_ids, visible_count):
+        if self.scale_reference is None:
+            raise RuntimeError("A3 scale reference has not been initialized")
+        if visible_global_ids is None:
+            if self.scale_reference.shape[0] != visible_count:
+                raise RuntimeError(
+                    "visible_global_ids are required when only part of the scale reference is visible"
+                )
+            return self.scale_reference
+        if visible_global_ids.ndim != 1 or visible_global_ids.shape[0] != visible_count:
+            raise RuntimeError("Visible global IDs must be a 1-D tensor aligned with visible Gaussians")
+        return self.scale_reference[visible_global_ids]
+
     def step(
             self,
             data,
@@ -563,13 +595,25 @@ class MixGSModel:
             fine_visible_mask=None,
     ):
         coords = data[0]
-        scale_input = data[1]
+        live_scale_input = data[1]
         rotate_input = data[2]
+        if live_scale_input.shape != (coords.shape[0], 3):
+            raise RuntimeError("Live coarse scale input must have shape [Nv, 3]")
+        scale_input = self.visible_scale_reference(visible_global_ids, coords.shape[0])
 
         spatial_h, temporal_h = self.encoder(coords, pose)
         if visible_global_ids is not None:
             self.growth_manager.register(spatial_h, visible_global_ids)
-        color, rotation, scaling, opacity = self.decoder(spatial_h, temporal_h, scale_input, rotate_input)
+        color, rotation, raw_scaling, opacity = self.decoder(
+            spatial_h, temporal_h, scale_input, rotate_input
+        )
+        scaling, scale_ratio = positive_scale_from_reference(
+            scale_input,
+            raw_scaling,
+            min_ratio=self.scale_min_ratio,
+            initial_ratio=self.scale_initial_ratio,
+            max_ratio=self.scale_max_ratio,
+        )
 
         if gs2_visible_mask is None:
             gs2_visible_mask = torch.zeros(coords.shape[0], dtype=torch.bool, device=coords.device)
@@ -673,6 +717,8 @@ class MixGSModel:
             "d_color": color,
             "d_rotation": rotation, 
             "d_scaling": scaling,
+            "raw_scaling": raw_scaling,
+            "scale_ratio": scale_ratio,
             "d_opacity": opacity,
             "gs2": {
                 "local_mask": gs2_visible_mask,
@@ -709,17 +755,26 @@ class MixGSModel:
 
     def training_state_dict(self):
         """Single authoritative MixGS payload for resumable training checkpoints."""
+        if self.scale_reference is None:
+            raise RuntimeError("Cannot checkpoint A3 before initializing its scale reference")
         return {
             "encoder": self.encoder.state_dict(),
             "decoder": self.decoder.state_dict(),
             "optimizer": self.optimizer.state_dict(),
             "growth": self.growth_state_dict(),
+            "scale_reference": self.scale_reference.detach().clone(),
         }
 
     def load_training_state_dict(self, state):
-        expected = {"encoder", "decoder", "optimizer", "growth"}
+        expected = {"encoder", "decoder", "optimizer", "growth", "scale_reference"}
         if set(state) != expected:
-            raise RuntimeError("MixGS training checkpoint fields do not match the current model")
+            raise RuntimeError(
+                "A3 training checkpoint fields do not match the current model; "
+                "A2 checkpoints cannot be resumed because they lack the frozen scale reference"
+            )
+        self.initialize_scale_reference(
+            state["scale_reference"].to(next(self.encoder.parameters()).device)
+        )
         encoder_result = self.encoder.load_state_dict(state["encoder"], strict=False)
         if encoder_result.unexpected_keys:
             raise RuntimeError(f"Unexpected encoder checkpoint keys: {encoder_result.unexpected_keys}")
@@ -779,6 +834,8 @@ class MixGSModel:
                                                        max_steps=training_args.decoder_lr_max_steps)
 
     def save_weights(self, model_path, iteration, is_best=False):
+        if self.scale_reference is None:
+            raise RuntimeError("Cannot save A3 weights before initializing its scale reference")
         if is_best:
             out_weights_path = os.path.join(model_path, "decoder/iteration_best")
             os.makedirs(out_weights_path, exist_ok=True)
@@ -788,7 +845,12 @@ class MixGSModel:
             out_weights_path = os.path.join(model_path, "decoder/iteration_{}".format(iteration))
             os.makedirs(out_weights_path, exist_ok=True)
         torch.save(
-            (self.encoder.state_dict(), self.decoder.state_dict(), self.growth_state_dict()),
+            (
+                self.encoder.state_dict(),
+                self.decoder.state_dict(),
+                self.growth_state_dict(),
+                self.scale_reference.detach().clone(),
+            ),
             os.path.join(out_weights_path, 'decoder.pth'),
         )
 
@@ -802,11 +864,13 @@ class MixGSModel:
 
         print("Load weight:", weights_path)
         checkpoint = torch.load(weights_path, map_location='cuda')
-        if len(checkpoint) == 2:
-            grid_weight, network_weight = checkpoint
-            growth_state = None
-        else:
-            grid_weight, network_weight, growth_state = checkpoint
+        if len(checkpoint) != 4:
+            raise RuntimeError(
+                "A3 decoder weights must include the frozen scale reference; "
+                "A2 decoder weights are not directly compatible"
+            )
+        grid_weight, network_weight, growth_state, scale_reference = checkpoint
+        self.initialize_scale_reference(scale_reference)
         # Phase-1 checkpoints have no Fine Hash entries and use spatial_mlp.0.*.
         if "spatial_mlp.0.weight" in network_weight:
             network_weight = dict(network_weight)

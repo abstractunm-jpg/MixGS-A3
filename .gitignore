@@ -4,7 +4,9 @@
 
 # Python cache
 __pycache__/
+tmp_build/
 *.py[cod]
+runs/
 
 # Local generated demo
 demo/

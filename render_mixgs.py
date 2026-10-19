@@ -60,6 +60,7 @@ def render_set(model_path, name, iteration, gs_dataset, gaussians, mixgs, pipeli
         decoded_data = mixgs.step(
             hash_input,
             cam_info['world_view_transform'][0][-1, :-1],
+            visible_global_ids=visible_global_ids,
             gs2_visible_mask=grown_visible,
             # Inference renders every persisted GS2 fully active; it never
             # replays training warm-up from a saved grow_iter.

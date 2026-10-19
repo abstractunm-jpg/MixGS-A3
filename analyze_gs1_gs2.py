@@ -191,6 +191,7 @@ with torch.no_grad():
         decoded = mixgs.step(
             [xyz[visible], base_scale[visible], gaussians.get_rotation[visible]],
             camera["world_view_transform"][0][-1, :-1],
+            visible_global_ids=ids,
             gs2_visible_mask=grown_visible,
             gs2_activation=torch.ones((int(grown_visible.sum().item()), 1), device="cuda"),
             fine_visible_mask=fine_visible,

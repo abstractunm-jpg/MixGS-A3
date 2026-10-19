@@ -345,6 +345,7 @@ def export_views(args: argparse.Namespace) -> None:
             decoded_data = mixgs.step(
                 hash_input,
                 viewpoint["world_view_transform"][-1, :-1],
+                visible_global_ids=visible_global_ids,
                 gs2_visible_mask=grown_visible,
                 gs2_activation=gs2_activation,
                 fine_visible_mask=fine_visible,

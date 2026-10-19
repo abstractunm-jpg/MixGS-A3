@@ -15,9 +15,6 @@ def positive_scale_from_reference(
         raise ValueError("Reference and raw scale tensors must have the same shape")
     if not 0.0 < float(min_ratio) < float(initial_ratio) < float(max_ratio):
         raise ValueError("Expected 0 < min_ratio < initial_ratio < max_ratio")
-    if not bool(torch.all(reference_scale > 0)):
-        raise ValueError("Reference scales must be positive")
-
     initial_unit = (
         (float(initial_ratio) - float(min_ratio))
         / (float(max_ratio) - float(min_ratio))

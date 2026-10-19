@@ -70,6 +70,10 @@ class FakeEncoder(nn.Module):
     canonical_num_levels = 32
     canonical_level_dim = 2
 
+    def __init__(self):
+        super().__init__()
+        self.anchor = nn.Parameter(torch.zeros(1))
+
     def forward(self, coords, pose):
         spatial = torch.cat([coords, coords.new_zeros((coords.shape[0], 61))], dim=1)
         temporal = pose.unsqueeze(0).repeat(coords.shape[0], 1)
@@ -80,22 +84,89 @@ class FakeEncoder(nn.Module):
 
 
 class A2ModelStepTest(unittest.TestCase):
-    def test_fine_only_then_budded_paths_share_features_and_keep_scale_positive(self):
+    @staticmethod
+    def make_model(reference_scale):
         model = object.__new__(MIXGS.MixGSModel)
         model.encoder = FakeEncoder()
         model.decoder = NETWORK.GSDecoder(64, 10, depth=1, width=64)
         model.spatial_dim = 64
         model.overlap_start_level = 16
         model.overlap_dim = 32
-        model.growth_manager = SimpleNamespace(args={
-            "gs2_scale_ratio": 0.7,
-            "gs2_opacity_ratio": 0.25,
-            "gs2_scale_floor": 1.0e-4,
-            "gs2_max_log_scale_delta": 1.5,
-            "gs2_max_rotation_delta": 0.25,
-        })
+        model.scale_min_ratio = 0.05
+        model.scale_initial_ratio = 0.5
+        model.scale_max_ratio = 2.0
+        model.scale_reference = None
+        model.growth_manager = SimpleNamespace(
+            args={
+                "gs2_scale_ratio": 0.7,
+                "gs2_opacity_ratio": 0.25,
+                "gs2_scale_floor": 1.0e-4,
+                "gs2_max_log_scale_delta": 1.5,
+                "gs2_max_rotation_delta": 0.25,
+            },
+            grown_mask=torch.zeros(reference_scale.shape[0], dtype=torch.bool),
+            load_state_dict=lambda state: None,
+        )
+        model.initialize_scale_reference(reference_scale)
+        return model
+
+    def test_gs1_scale_uses_frozen_reference_and_ignores_live_coarse_scale(self):
+        reference = torch.tensor([
+            [0.002, 0.004, 0.008],
+            [0.003, 0.006, 0.012],
+        ])
+        model = self.make_model(reference)
+        coords = torch.tensor([[0.1, 0.2, 0.3], [-0.1, 0.0, 0.1]])
+        rotation = torch.tensor([[1.0, 0.0, 0.0, 0.0]] * 2)
+
+        first = model.step(
+            [coords, reference.clone(), rotation],
+            torch.tensor([0.0, 0.0, 1.0]),
+        )
+        changed_live_scale = reference * 100.0
+        second = model.step(
+            [coords, changed_live_scale, rotation],
+            torch.tensor([0.0, 0.0, 1.0]),
+        )
+
+        torch.testing.assert_close(first["d_scaling"], second["d_scaling"])
+        self.assertTrue(bool(torch.all(first["d_scaling"] > 0)))
+        self.assertTrue(bool(torch.all(first["scale_ratio"] >= 0.05)))
+        self.assertTrue(bool(torch.all(first["scale_ratio"] <= 2.0)))
+
+    def test_scale_reference_is_a_detached_snapshot(self):
+        source = torch.full((2, 3), 0.02, requires_grad=True)
+        model = self.make_model(source)
+
+        with torch.no_grad():
+            source.fill_(1.0)
+
+        torch.testing.assert_close(model.scale_reference, torch.full((2, 3), 0.02))
+        self.assertFalse(model.scale_reference.requires_grad)
+
+    def test_training_checkpoint_persists_scale_reference(self):
+        reference = torch.full((2, 3), 0.02)
+        model = self.make_model(reference)
+        model.optimizer = torch.optim.Adam(model.decoder.parameters(), lr=1.0e-3)
+        model.growth_state_dict = lambda: {"grown_mask": torch.zeros(2, dtype=torch.bool)}
+
+        state = model.training_state_dict()
+
+        self.assertEqual(
+            set(state),
+            {"encoder", "decoder", "optimizer", "growth", "scale_reference"},
+        )
+        torch.testing.assert_close(state["scale_reference"], reference)
+
+        restored = self.make_model(torch.full((2, 3), 1.0))
+        restored.optimizer = torch.optim.Adam(restored.decoder.parameters(), lr=1.0e-3)
+        restored.load_training_state_dict(state)
+        torch.testing.assert_close(restored.scale_reference, reference)
+
+    def test_fine_only_then_budded_paths_share_features_and_keep_scale_positive(self):
         coords = torch.tensor([[0.1, 0.2, 0.3], [-0.1, 0.0, 0.1]])
         base_scale = torch.full((2, 3), 0.02)
+        model = self.make_model(base_scale)
         rotation = torch.tensor([[1.0, 0.0, 0.0, 0.0]] * 2)
         fine_mask = torch.tensor([True, False])
         grown_mask = torch.tensor([True, False])

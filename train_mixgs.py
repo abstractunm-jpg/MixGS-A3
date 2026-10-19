@@ -64,8 +64,15 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, refilter
             model_params, first_iter = checkpoint_data
         else:
             model_params, checkpoint_mixgs_state, first_iter = checkpoint_data
-            if set(checkpoint_mixgs_state) == {"encoder", "decoder", "optimizer", "growth"}:
+            if set(checkpoint_mixgs_state) == {
+                "encoder", "decoder", "optimizer", "growth", "scale_reference"
+            }:
                 mixgs_state = checkpoint_mixgs_state
+            elif set(checkpoint_mixgs_state) == {"encoder", "decoder", "optimizer", "growth"}:
+                raise RuntimeError(
+                    "A2 checkpoints cannot resume as A3 because they do not contain "
+                    "the frozen initial scale reference"
+                )
             else:
                 # Compatibility with the earlier growth-only checkpoint format.
                 growth_state = checkpoint_mixgs_state
@@ -73,8 +80,10 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, refilter
     mixgs.initialize_growth(gaussians.get_xyz.shape[0], gaussians.get_xyz.device)
     if mixgs_state is not None:
         mixgs.load_training_state_dict(mixgs_state)
-    elif growth_state is not None:
-        mixgs.load_growth_state_dict(growth_state)
+    else:
+        mixgs.initialize_scale_reference(gaussians.get_scaling)
+        if growth_state is not None:
+            mixgs.load_growth_state_dict(growth_state)
     hash_domain_stats = mixgs.encoder.validate_hash_domain(
         gaussians.get_xyz.detach(), context="training Gaussian centers"
     )
@@ -365,6 +374,7 @@ def training_report(dataset, log_writer, image_logger, iteration, Ll1, loss, l1_
                     decoded_data = mixgs.step(
                         hash_input,
                         viewpoint['world_view_transform'][-1, :-1],
+                        visible_global_ids=visible_global_ids,
                         gs2_visible_mask=gs2_visible_mask,
                         gs2_activation=gs2_activation,
                         fine_visible_mask=fine_visible_mask,

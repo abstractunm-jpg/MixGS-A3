@@ -155,6 +155,7 @@ class GSDecoder(nn.Module):
             mlp_in_dim,
             depth=1,
             width=256,
+            initial_opacity=0.1,
     ):
         super(GSDecoder, self).__init__()
         self.depth = depth
@@ -190,6 +191,7 @@ class GSDecoder(nn.Module):
         self.fine_refine_log_scale = nn.Linear(width, 3)
         self.fine_refine_opacity = nn.Linear(width, 1)
         self.initialize_fine_residual_heads()
+        self.initialize_gs1_opacity(initial_opacity)
 
     def initialize_fine_adapter_from_base(self):
         """Seed GS2's overlap channels from the real [width, 64] BaseAdapter."""
@@ -220,6 +222,16 @@ class GSDecoder(nn.Module):
             ):
                 head.weight.zero_()
                 head.bias.zero_()
+
+    def initialize_gs1_opacity(self, initial_opacity):
+        """Start GS1 as a weak, uniform contribution instead of near 0.5 opacity."""
+        initial_opacity = float(initial_opacity)
+        if not 0.0 < initial_opacity < 1.0:
+            raise ValueError("initial_opacity must be in (0, 1)")
+        opacity_logit = math.log(initial_opacity / (1.0 - initial_opacity))
+        with torch.no_grad():
+            self.gaussian_opacity.weight.zero_()
+            self.gaussian_opacity.bias.fill_(opacity_logit)
 
     def conditioned_hidden(self, spatial_h, pose_input, scale_input, rotate_input):
         cat_feat = torch.cat([pose_input, scale_input, rotate_input], dim=1)

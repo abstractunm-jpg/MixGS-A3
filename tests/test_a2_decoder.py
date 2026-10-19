@@ -54,6 +54,19 @@ NETWORK = load_network_module()
 
 
 class FineResidualDecoderTest(unittest.TestCase):
+    def test_gs1_opacity_starts_uniformly_at_point_one(self):
+        decoder = NETWORK.GSDecoder(spatial_in_dim=64, mlp_in_dim=10, depth=1, width=64)
+        batch = 4
+
+        _, _, _, opacity = decoder(
+            torch.randn(batch, 64),
+            torch.randn(batch, 3),
+            torch.rand(batch, 3),
+            torch.randn(batch, 4),
+        )
+
+        torch.testing.assert_close(opacity, torch.full_like(opacity, 0.1))
+
     def test_hash_domain_uses_centered_per_axis_bounds_for_base_and_fine(self):
         center = [1.0, -2.0, 0.5]
         bound = [2.0, 4.0, 1.0]

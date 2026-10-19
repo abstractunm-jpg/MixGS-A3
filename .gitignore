@@ -1,0 +1,10 @@
+
+# Local Codex / understand-anything artifacts
+.ua/
+
+# Python cache
+__pycache__/
+*.py[cod]
+
+# Local generated demo
+demo/

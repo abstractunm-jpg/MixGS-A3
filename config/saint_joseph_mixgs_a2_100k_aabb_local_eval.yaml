@@ -1,0 +1,92 @@
+# Local-only rendering/evaluation config for the extracted 100k A2 model.
+model_params:
+  model_config:
+    name: GaussianModel
+    kwargs: {}
+  sh_degree: 3
+  source_path: /home/ctq/work/8-Saint-Joseph-Oratory
+  pretrain_path: /home/ctq/work/MixGS_coarse_export/saint_joseph_point_cloud.ply
+  model_path: /home/ctq/autodl-MixGS-A2/output/saint_joseph_mixgs_a2_100k_aabb_analysis
+  images: images
+  resolution: 4
+  white_background: false
+  data_device: cuda
+  eval: true
+  llffhold: 8
+  hash_args:
+    canonical_num_levels: 32
+    canonical_level_dim: 2
+    canonical_base_resolution: 32
+    canonical_desired_resolution: 2048
+    canonical_log2_hashmap_size: 22
+    center: [0.051030159, 0.232350469, 1.179579020]
+    bound: [5.095946574, 2.748912174, 4.379594815]
+    oob_policy: error
+  fine_hash_args:
+    num_levels: 16
+    level_dim: 2
+    log2_hashmap_size: 22
+    max_resolution: 65536
+  growth_args:
+    growth_signal: weighted
+    start_iter: 50000
+    stop_iter: 200000
+    interval: 1000
+    min_views: 3
+    tail_threshold: 5.0e-08
+    tail_ratio_threshold: 0.25
+    persistence_threshold: 0.20
+    max_growth_ratio: 0.25
+    growth_per_event: 500
+    ema_beta: 0.9
+    warmup_iters: 500
+    activation_floor: 0.10
+    incubation_iters: 1000
+    promotion_score_threshold: 0.38
+    promotion_retention_threshold: 0.85
+    growth_score_threshold: 0.32
+    growth_weights:
+      tail_pressure: 0.45
+      tail_ratio: 0.15
+      residual: 0.20
+      coverage: 0.10
+      persistence: 0.10
+    residual_abs_threshold: 0.03
+    residual_percentile: 0.80
+    residual_gate_threshold: 0.04
+    coverage_threshold: 0.20
+    residual_persistence_threshold: 0.30
+    residual_min_views: 3
+    footprint_radius_scale: 1.0
+    footprint_min_radius: 1.0
+    residual_chunk_size: 16384
+    gs2_scale_ratio: 0.70
+    gs2_opacity_ratio: 0.25
+    gs2_scale_floor: 1.0e-04
+    gs2_max_log_scale_delta: 1.5
+    gs2_max_rotation_delta: 0.25
+  network_args:
+    depth: 1
+    width: 64
+pipeline_params:
+  convert_SHs_python: false
+  compute_cov3D_python: false
+  debug: false
+  scale_min: 0.0
+optim_params:
+  iterations: 300000
+  joint_start_iter: 50000
+  position_lr_init: 3.2e-05
+  position_lr_final: 3.2e-07
+  position_lr_delay_mult: 0.01
+  position_lr_max_steps: 300000
+  decoder_lr_max_steps: 300000
+  feature_lr: 0.0025
+  opacity_lr: 0.05
+  scaling_lr: 0.002
+  rotation_lr: 0.001
+  percent_dense: 0.01
+  lambda_dssim: 0.2
+  opacity_thr: 0.5
+  encoder_lr_scale: 600.0
+  decoder_lr_scale: 80.0

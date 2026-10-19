@@ -1,0 +1,14 @@
+{
+  "name": "mixgs-one-gaussian-visual-demo",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "python3 -m http.server 5173 --bind 127.0.0.1",
+    "generate-trace": "python3 scripts/generate_trace.py > src/trace.json",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "three": "^0.180.0"
+  }
+}

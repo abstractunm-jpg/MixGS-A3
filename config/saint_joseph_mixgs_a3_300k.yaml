@@ -10,7 +10,7 @@ model_params:
   sh_degree: 3
   source_path: /home/ctq/下载/8-Saint-Joseph-Oratory
   pretrain_path: /home/ctq/work/MixGS_models/MixGS_coarse_export/saint_joseph_point_cloud.ply
-  model_path: /home/ctq/autodl-MixGS-A3/output/saint_joseph_mixgs_a3_300k
+  model_path: /home/ctq/autodl-MixGS/output/saint_joseph_mixgs_a3_300k
   images: images
   resolution: 4
   white_background: false

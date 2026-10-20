@@ -91,6 +91,15 @@ def weighted_args():
 
 
 class WeightedGrowthManagerTest(unittest.TestCase):
+    def test_register_is_a_noop_for_no_grad_validation_features(self):
+        manager = MIXGS.GrowthManager(32, 2, weighted_args())
+        manager.reset(2, torch.device("cpu"))
+        validation_features = torch.zeros(2, 64)
+
+        manager.register(validation_features, torch.tensor([0, 1]))
+
+        self.assertIsNone(manager._pending)
+
     def test_either_tail_or_residual_evidence_can_propose_growth(self):
         manager = MIXGS.GrowthManager(32, 2, weighted_args())
         manager.reset(3, torch.device("cpu"))

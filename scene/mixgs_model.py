@@ -138,6 +138,9 @@ class GrowthManager:
         if global_ids.numel() == 0:
             self._pending = None
             return
+        if not spatial_h.requires_grad:
+            self._pending = None
+            return
 
         # This is a view of the forward activation, not a second forward result.
         feature = spatial_h.detach()

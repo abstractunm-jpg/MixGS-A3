@@ -26,14 +26,20 @@ from tqdm import tqdm
 from os import makedirs
 from utils.image_utils import psnr
 from utils.log_utils import tensorboard_log_image, wandb_log_image
-from utils.scale_diagnostics import summarize_scale_tensor
+from utils.scale_diagnostics import (
+    a3_hard_failure_reasons,
+    should_log_a3_diagnostics,
+    summarize_a3_attributes,
+    summarize_gradient_group,
+    summarize_scale_tensor,
+)
 from argparse import ArgumentParser, Namespace
 from lpipsPyTorch import lpips
 from fused_ssim import fused_ssim
 
 
 def training(dataset, opt, pipe, testing_iterations, saving_iterations, refilter_iterations, checkpoint_iterations,
-             checkpoint, max_cache_num, debug_from):
+             checkpoint, max_cache_num, diagnostic_interval, debug_from):
     first_iter = 0
     log_writer, image_logger = prepare_output_and_logger(dataset)
 
@@ -152,7 +158,79 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, refilter
             Ll1 = l1_loss(image, gt_image)
             loss = (1.0 - opt.lambda_dssim) * Ll1 + opt.lambda_dssim * (1.0 - fused_ssim(image.unsqueeze(0), gt_image.unsqueeze(0)))
 
+            if not bool(torch.isfinite(loss)):
+                raise FloatingPointError(f"Nonfinite training loss at iteration {iteration}")
+
             loss.backward()
+            if should_log_a3_diagnostics(iteration, diagnostic_interval):
+                attribute_stats = summarize_a3_attributes(
+                    raw_scaling=decoded_data["raw_scaling"],
+                    scale_ratio=decoded_data["scale_ratio"],
+                    scaling=decoded_data["d_scaling"],
+                    color=torch.sigmoid(decoded_data["d_color"]),
+                    opacity=decoded_data["d_opacity"],
+                    live_coarse_scale=hash_input[1],
+                    reference_scale=mixgs.visible_scale_reference(
+                        visible_global_ids, visible_global_ids.shape[0]
+                    ),
+                    ratio_min=mixgs.scale_min_ratio,
+                    ratio_max=mixgs.scale_max_ratio,
+                )
+                gradient_groups = {
+                    "rgb_head": summarize_gradient_group(mixgs.decoder.gaussian_color.parameters()),
+                    "scale_head": summarize_gradient_group(mixgs.decoder.gaussian_scaling.parameters()),
+                    "opacity_head": summarize_gradient_group(mixgs.decoder.gaussian_opacity.parameters()),
+                    "base_hash": summarize_gradient_group(mixgs.encoder.xyz_encoding.parameters()),
+                    "fine_hash": summarize_gradient_group(mixgs.encoder.fine_xyz_encoding.parameters()),
+                }
+                hard_failures = a3_hard_failure_reasons(attribute_stats)
+                for group_name, gradient_stats in gradient_groups.items():
+                    if gradient_stats["nonfinite_fraction"] > 0.0:
+                        hard_failures.append(f"nonfinite {group_name} gradient")
+                alerts = []
+                if (
+                    attribute_stats["scale_ratio_near_lower_fraction"] > 0.20
+                    or attribute_stats["scale_ratio_near_upper_fraction"] > 0.20
+                ):
+                    alerts.append("more than 20% of scale ratios are near a bound")
+                if (
+                    attribute_stats["live_reference_ratio_lt_0_25_fraction"] > 0.05
+                    or attribute_stats["live_reference_ratio_gt_4_fraction"] > 0.05
+                ):
+                    alerts.append("more than 5% of live coarse scales moved beyond [0.25x, 4x]")
+                if attribute_stats["rgb_gt_0_98_fraction"] > 0.50:
+                    alerts.append("more than 50% of decoded RGB channels exceed 0.98")
+                diagnostic_event = {
+                    "event": "a3_training_diagnostics",
+                    "iteration": iteration,
+                    "attributes": attribute_stats,
+                    "gradients": gradient_groups,
+                    "alerts": alerts,
+                    "hard_failures": hard_failures,
+                    "grown_count": int(mixgs.growth_manager.grown_mask.sum().item()),
+                    "fine_count": int(mixgs.growth_manager.fine_mask.sum().item()),
+                    "gpu_allocated_bytes": int(torch.cuda.memory_allocated()),
+                    "gpu_reserved_bytes": int(torch.cuda.memory_reserved()),
+                }
+                diagnostic_json = json.dumps(diagnostic_event, sort_keys=True)
+                print(diagnostic_json)
+                with open(os.path.join(scene.model_path, "a3_diagnostics.jsonl"), "a") as diagnostics_file:
+                    diagnostics_file.write(diagnostic_json + "\n")
+                if log_writer:
+                    diagnostic_metrics = {
+                        f"diagnostics/{key}": value
+                        for key, value in attribute_stats.items()
+                    }
+                    for group_name, gradient_stats in gradient_groups.items():
+                        diagnostic_metrics.update({
+                            f"diagnostics/gradient_{group_name}_{key}": value
+                            for key, value in gradient_stats.items()
+                        })
+                    log_writer.log_metrics(diagnostic_metrics, iteration)
+                if hard_failures:
+                    raise FloatingPointError(
+                        f"A3 health check failed at iteration {iteration}: {', '.join(hard_failures)}"
+                    )
             tail_stats = mixgs.update_tail_sensitivity()
             residual_stats = mixgs.update_residual_statistics(
                 residual_error_map,
@@ -473,6 +551,7 @@ if __name__ == "__main__":
     parser.add_argument("--checkpoint_iterations", nargs="+", type=int, default=[])
     parser.add_argument("--start_checkpoint", type=str, default=None)
     parser.add_argument("--max_cache_num", type=int, default=32)
+    parser.add_argument("--diagnostic_interval", type=int, default=0)
     args = parser.parse_args(sys.argv[1:])
     with open(args.config) as f:
         cfg = yaml.load(f, Loader=yaml.FullLoader)
@@ -488,7 +567,8 @@ if __name__ == "__main__":
 
     torch.autograd.set_detect_anomaly(args.detect_anomaly)
     training(lp, op, pp, args.test_iterations, args.save_iterations, args.refilter_iterations,
-             args.checkpoint_iterations, args.start_checkpoint, args.max_cache_num, args.debug_from)
+             args.checkpoint_iterations, args.start_checkpoint, args.max_cache_num,
+             args.diagnostic_interval, args.debug_from)
 
     # All done
     print("\nTraining complete.")

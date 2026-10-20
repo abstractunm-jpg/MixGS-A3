@@ -33,6 +33,7 @@ from utils.scale_diagnostics import (
     summarize_gradient_group,
     summarize_scale_tensor,
 )
+from utils.training_control import should_stop_before_iteration
 from argparse import ArgumentParser, Namespace
 from lpipsPyTorch import lpips
 from fused_ssim import fused_ssim
@@ -349,7 +350,7 @@ def training(dataset, opt, pipe, testing_iterations, saving_iterations, refilter
                                 os.remove(old_checkpoint_path)
 
             iteration += 1
-            if iteration >= opt.iterations:
+            if should_stop_before_iteration(iteration, opt.iterations):
                 break
 
 

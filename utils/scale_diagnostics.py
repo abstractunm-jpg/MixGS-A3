@@ -11,6 +11,61 @@ _QUANTILES = {
     "p99": 0.99,
 }
 
+_EARLY_DIAGNOSTIC_ITERATIONS = frozenset({1, 2, 4, 8, 16, 32, 64, 100})
+
+
+def should_log_a3_diagnostics(iteration, interval):
+    interval = int(interval)
+    if interval <= 0:
+        return False
+    iteration = int(iteration)
+    return iteration in _EARLY_DIAGNOSTIC_ITERATIONS or iteration % interval == 0
+
+
+def a3_hard_failure_reasons(stats):
+    reasons = []
+    if stats["actual_scale_nonpositive_axis_fraction"] > 0.0:
+        reasons.append("nonpositive actual scale")
+    for prefix in (
+        "actual_scale", "raw_scale", "scale_ratio", "rgb", "opacity", "live_reference_ratio"
+    ):
+        if stats[f"{prefix}_nonfinite_fraction"] > 0.0:
+            reasons.append(f"nonfinite {prefix}")
+    if stats["rgb_p50"] > 0.95:
+        reasons.append("RGB median collapsed above 0.95")
+    return reasons
+
+
+@torch.no_grad()
+def summarize_gradient_group(parameters):
+    parameters = list(parameters)
+    if not parameters:
+        raise ValueError("gradient group must contain at least one parameter")
+    missing = sum(parameter.grad is None for parameter in parameters)
+    gradients = [parameter.grad.detach().flatten() for parameter in parameters if parameter.grad is not None]
+    if not gradients:
+        return {
+            "parameter_count": len(parameters),
+            "missing_parameter_fraction": 1.0,
+            "element_count": 0,
+            "zero_element_fraction": 1.0,
+            "nonfinite_fraction": 0.0,
+            "abs_mean": 0.0,
+            "abs_max": 0.0,
+        }
+    gradient = torch.cat(gradients).to(dtype=torch.float64, device="cpu")
+    finite = torch.isfinite(gradient)
+    finite_gradient = gradient[finite]
+    return {
+        "parameter_count": len(parameters),
+        "missing_parameter_fraction": missing / len(parameters),
+        "element_count": int(gradient.numel()),
+        "zero_element_fraction": float((gradient == 0).double().mean().item()),
+        "nonfinite_fraction": float((~finite).double().mean().item()),
+        "abs_mean": float(finite_gradient.abs().mean().item()) if finite_gradient.numel() else float("nan"),
+        "abs_max": float(finite_gradient.abs().max().item()) if finite_gradient.numel() else float("nan"),
+    }
+
 
 def _validate_matrix(name, tensor, columns, rows=None):
     if tensor.ndim != 2 or tensor.shape[1] != columns:
@@ -96,6 +151,12 @@ def summarize_a3_attributes(
         "rgb_lt_0_02_fraction": float((color < 0.02).double().mean().item()),
         "opacity_gt_0_98_fraction": float((opacity > 0.98).double().mean().item()),
         "opacity_lt_0_01_fraction": float((opacity < 0.01).double().mean().item()),
+        "live_reference_ratio_lt_0_25_fraction": float(
+            (live_reference_ratio < 0.25).double().mean().item()
+        ),
+        "live_reference_ratio_gt_4_fraction": float(
+            (live_reference_ratio > 4.0).double().mean().item()
+        ),
     })
     return result
 
